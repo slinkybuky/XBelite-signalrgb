@@ -1,0 +1,28 @@
+[Unit]
+Description=Experimental SignalRGB Xbox Elite controller lighting bridge
+After=systemd-modules-load.service
+# Explicit opt-in after installing and validating a driver with safe disconnect handling.
+ConditionPathExists=/etc/xbelite-signalrgb/driver-validated
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I /usr/local/lib/xbelite-signalrgb/bridge.py
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET
+IPAddressDeny=any
+IPAddressAllow=localhost
+CapabilityBoundingSet=CAP_DAC_OVERRIDE
+DevicePolicy=closed
+DeviceAllow=/dev/xbelite2 rw
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

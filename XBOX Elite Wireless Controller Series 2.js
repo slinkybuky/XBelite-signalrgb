@@ -1,4 +1,11 @@
-const LED_ENDPOINT = 0x02;
+import { udp } from "@SignalRGB/udp";
+
+const HOST = "127.0.0.1";
+const PORT = 48732;
+const ID = "xbelite2-local";
+let socket;
+let lastColor = "";
+let lastSent = 0;
 
 export function Name() {
     return "XBOX Elite Wireless Controller Series 2";
@@ -8,20 +15,12 @@ export function Publisher() {
     return "slinkybuky";
 }
 
-export function VendorId() {
-    return 0x045e;
-}
-
-export function ProductId() {
-    return 0x0b00;
-}
-
 export function ImageUrl() {
     return "https://raw.githubusercontent.com/slinkybuky/XBelite-signalrgb/main/XBOX_Elite_Wireless_Controller_Series_2.png";
 }
 
 export function Type() {
-    return "rawusb";
+    return "network";
 }
 
 export function Size() {
@@ -36,36 +35,41 @@ export function LedPositions() {
     return [[0, 0]];
 }
 
-export function Validate(endpoint) {
-    return endpoint.interface === 0;
-}
-
-function SendPacket(packet) {
-    device.bulk_transfer(
-        LED_ENDPOINT,
-        packet,
-        packet.length,
-        100
-    );
+export function DiscoveryService() {
+    this.Initialize = function() {
+        const local = { id: ID, ip: HOST, port: PORT, name: Name() };
+        if (service.getController(ID) === undefined) {
+            service.addController(local);
+        }
+        const registered = service.getController(ID);
+        if (registered) service.announceController(registered);
+    };
+    this.Update = function() {};
+    this.Shutdown = function() {};
 }
 
 export function Initialize() {
-    SendPacket([0x4d, 0x10, 0x01, 0x01, 0x03]);
+    socket = udp.createSocket();
+    socket.connect(HOST, PORT);
+    lastColor = "";
+    lastSent = 0;
 }
 
 export function Render() {
+    if (!socket) return;
     const color = device.color(0, 0);
-
-    SendPacket([
-        0x0e, 0x00, 0x02, 0x05, 0x00, 0x00,
-        color[0], color[1], color[2]
-    ]);
+    const key = color.slice(0, 3).join(",");
+    const now = Date.now();
+    if (now - lastSent < 33) return;
+    if (key === lastColor && now - lastSent < 1000) return;
+    socket.send([1, color[0], color[1], color[2]]);
+    lastColor = key;
+    lastSent = now;
 }
 
 export function Shutdown() {
-    SendPacket([
-        0x0e, 0x00, 0x03, 0x05,
-        0x01, 0x00,
-        0x00, 0x00, 0x00
-    ]);
+    if (!socket) return;
+    socket.send([0]);
+    socket.close();
+    socket = undefined;
 }
