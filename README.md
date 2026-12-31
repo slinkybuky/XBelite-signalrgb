@@ -19,7 +19,9 @@ build toolchain. The command-line options below are available for source install
 
 To remove it, open **Uninstall XBelite SignalRGB** from your desktop's
 application menu, or open the downloaded installer with `--uninstall`.
-The uninstaller tells you when to restart SignalRGB.
+Choose **Restart SignalRGB** when setup or removal finishes. Setup asks the
+tray menu to quit SignalRGB, waits for it to close, and then reopens it. If the
+tray menu cannot be reached, quit SignalRGB from the tray while setup waits.
 
 ## Direct HID with patched xpad
 
@@ -100,8 +102,9 @@ SignalRGB. For a custom plugins folder, start the installer with `/advanced`.
 
 The preview supports one wired Elite Series 2 and uses a native helper that
 starts at login. To remove the plugin, use **Uninstall XBelite SignalRGB** in
-the Start menu or uninstall it from **Settings → Apps**. The uninstaller tells
-you when to restart SignalRGB.
+the Start menu or uninstall it from **Settings → Apps**. Choose **Restart SignalRGB** when setup or removal
+finishes. It requests a normal exit and waits before opening SignalRGB again.
+If SignalRGB stays open, quit it from the system tray while setup waits.
 
 The helper uses the stock Windows Xbox driver through `XboxGIP` and accepts
 colors on loopback. [xbledctl](https://github.com/Leclowndu93150/xbledctl)

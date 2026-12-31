@@ -3,6 +3,7 @@
 #include <unistd.h>
 
 #include "installer-payload.h"
+#include "restart-signalrgb.h"
 
 #define TITLE "XBelite SignalRGB"
 #define MENU_FILE "xbelite-signalrgb-uninstall.desktop"
@@ -24,6 +25,25 @@ static void show_message(GtkMessageType type, const char *message, const char *d
         gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "%s", detail);
     gtk_dialog_run(GTK_DIALOG(dialog));
     gtk_widget_destroy(dialog);
+}
+
+static void show_completion(gboolean uninstall)
+{
+    GtkWidget *dialog = gtk_message_dialog_new(NULL, GTK_DIALOG_MODAL, GTK_MESSAGE_INFO,
+        GTK_BUTTONS_NONE, "%s", uninstall ? "Uninstallation complete" : "Installation complete");
+    gtk_window_set_title(GTK_WINDOW(dialog), TITLE);
+    gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dialog), "%s", uninstall ?
+        "Restart SignalRGB to unload the plugin." :
+        "Restart SignalRGB to load the plugin. Use Uninstall XBelite SignalRGB in the application menu to remove it.");
+    gtk_dialog_add_buttons(GTK_DIALOG(dialog), "_Close", GTK_RESPONSE_CLOSE,
+                           "_Restart SignalRGB", GTK_RESPONSE_ACCEPT, NULL);
+    gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_CLOSE);
+    gint response = gtk_dialog_run(GTK_DIALOG(dialog));
+    gtk_widget_destroy(dialog);
+
+    g_autoptr(GError) error = NULL;
+    if (response == GTK_RESPONSE_ACCEPT && !restart_signalrgb(&error))
+        show_message(GTK_MESSAGE_WARNING, "Could not restart SignalRGB", error->message);
 }
 
 static void finished(GObject *object, GAsyncResult *result, gpointer data)
@@ -230,10 +250,7 @@ int main(int argc, char **argv)
         show_message(GTK_MESSAGE_WARNING, "Installed, but the uninstall entry could not be added", detail);
         return 1;
     }
-    if (success) {
-        show_message(GTK_MESSAGE_INFO, uninstall ? "Uninstallation complete" : "Installation complete",
-            uninstall ? "Restart SignalRGB to unload the plugin." :
-                "Restart SignalRGB to load the plugin. To remove it, open Uninstall XBelite SignalRGB from the application menu.");
-    }
+    if (success)
+        show_completion(uninstall);
     return success ? 0 : 1;
 }

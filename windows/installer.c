@@ -4,6 +4,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <strsafe.h>
+#include "restart-signalrgb.h"
 
 #define TITLE L"XBelite SignalRGB"
 #define SETUP_RESOURCE 101
@@ -83,8 +84,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, wchar_t *args, int s
             MessageBoxW(NULL, L"Setup could not complete the installation.", TITLE, MB_OK | MB_ICONERROR);
         return 1;
     }
-    MessageBoxW(NULL, L"Installation complete. Restart SignalRGB to load the plugin.\n\n"
-        L"To remove it later, search the Start menu for Uninstall XBelite SignalRGB.",
-        TITLE, MB_OK | MB_ICONINFORMATION);
+    offer_signalrgb_restart(FALSE);
     return 0;
 }

@@ -15,6 +15,7 @@ SolidCompression=yes
 
 [Files]
 Source: "xbelite-bridge.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "signalrgb-restart.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "network-plugin.js"; DestDir: "{code:PluginsFolder}"; DestName: "XBOX Elite Wireless Controller Series 2.js"; Flags: ignoreversion
 
 [Registry]
@@ -60,9 +61,27 @@ begin
       Result := 'Setup could not stop the existing Xbox lighting bridge.';
 end;
 
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  RestartPrompt: String;
+
+function InitializeUninstall: Boolean;
 begin
-  if (CurUninstallStep = usPostUninstall) and not UninstallSilent then
-    MsgBox('Uninstallation complete. Restart SignalRGB to unload the plugin.',
-      mbInformation, MB_OK);
+  Result := True;
+  if not UninstallSilent then begin
+    RestartPrompt := ExpandConstant('{tmp}\signalrgb-restart.exe');
+    if not CopyFile(ExpandConstant('{app}\signalrgb-restart.exe'), RestartPrompt, False) then
+      RestartPrompt := '';
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  ExitCode: Integer;
+begin
+  if (CurUninstallStep = usPostUninstall) and not UninstallSilent then begin
+    if (RestartPrompt = '') or not Exec(RestartPrompt, '', '', SW_SHOW,
+      ewWaitUntilTerminated, ExitCode) then
+      MsgBox('Uninstallation complete. Restart SignalRGB to unload the plugin.',
+        mbInformation, MB_OK);
+  end;
 end;

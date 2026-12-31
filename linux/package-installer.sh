@@ -32,8 +32,8 @@ tar -C "$repo" -czf "$work/payload.tar.gz" \
     linux/xbelite-signalrgb-fallback.desktop linux/xbelite-signalrgb-guard.service \
     linux/patches -C "$work" sources
 xxd -i -n installer_payload "$work/payload.tar.gz" > "$work/installer-payload.h"
-read -r -a gtk_cflags <<< "$(pkg-config --cflags gtk+-3.0)"
-read -r -a gtk_libs <<< "$(pkg-config --libs gtk+-3.0)"
+read -r -a gtk_cflags <<< "$(pkg-config --cflags gtk+-3.0 gio-unix-2.0)"
+read -r -a gtk_libs <<< "$(pkg-config --libs gtk+-3.0 gio-unix-2.0)"
 "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -I "$work" "${gtk_cflags[@]}" \
-    "$repo/linux/installer.c" "${gtk_libs[@]}" -o "$work/installer"
+    "$repo/linux/installer.c" "$repo/linux/restart-signalrgb.c" "${gtk_libs[@]}" -o "$work/installer"
 install -m755 "$work/installer" "$output"
