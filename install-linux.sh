@@ -32,7 +32,7 @@ if [[ ! -w "$plugin_dir" ]]; then
     exit 1
 fi
 
-sudo "$source_dir/linux/manage-driver.sh" install "$driver" "$driver_source" "$EUID"
+sudo bash "$source_dir/linux/manage-driver.sh" install "$driver" "$driver_source" "$EUID"
 
 # Clean up installations made by previous releases of the Linux bridge.
 if [[ -f "$legacy_unit" ]]; then

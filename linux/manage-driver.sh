@@ -86,7 +86,7 @@ MAKE[0]="./dkms-build.sh \"\$kernel_source_dir\" $driver"
 CONF
 
 if [[ -f "$conf/driver" ]]; then
-    "$0" remove
+    bash "$0" remove
 fi
 installed=started
 install -d "$sources" "$conf"

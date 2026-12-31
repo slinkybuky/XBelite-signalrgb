@@ -44,16 +44,12 @@ jobs:
           for script in linux/*.sh; do bash -n "$script"; done
           node --input-type=module --check < 'XBOX Elite Wireless Controller Series 2.js'
 
-          package=xbelite-signalrgb-linux-x86_64
-          mkdir "$package"
-          cp install-linux.sh uninstall-linux.sh README.md \
-            'XBOX Elite Wireless Controller Series 2.js' "$package/"
-          cp -r linux "$package/"
-          tar -czf "$package.tar.gz" "$package"
-      - uses: actions/upload-artifact@v6
+          ./linux/package-installer.sh XBelite-SignalRGB-Linux.run
+          bash -n XBelite-SignalRGB-Linux.run
+      - uses: actions/upload-artifact@v7
         with:
-          name: xbelite-signalrgb-linux-x86_64
-          path: xbelite-signalrgb-linux-x86_64.tar.gz
+          path: XBelite-SignalRGB-Linux.run
+          archive: false
           if-no-files-found: error
   windows:
     if: ${{ toJSON(inputs.windows) != 'false' }}
@@ -88,8 +84,8 @@ jobs:
           if ($install.ExitCode -ne 0) { throw "Inno Setup installation failed: $($install.ExitCode)" }
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" windows\setup.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@v7
         with:
-          name: XBelite-SignalRGB-Windows-Preview-x64
           path: windows/dist/XBelite-SignalRGB-Windows-Preview-x64.exe
+          archive: false
           if-no-files-found: error

@@ -31,7 +31,7 @@ fi
 
 if [[ -f /etc/xbelite-signalrgb/driver ]]; then
     source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-    sudo "$source_dir/linux/manage-driver.sh" remove
+    sudo bash "$source_dir/linux/manage-driver.sh" remove
 fi
 
 remove_driver_rule=false

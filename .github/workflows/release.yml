@@ -54,7 +54,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
@@ -67,7 +67,7 @@ jobs:
           RELEASE_COMMIT: ${{ needs.resolve.outputs.commit }}
         run: |
           shopt -s nullglob
-          assets=(release-assets/*.tar.gz release-assets/*.exe)
+          assets=(release-assets/*.run release-assets/*.exe)
           if (( ${#assets[@]} == 0 )); then
             echo "No installer assets were produced." >&2
             exit 1

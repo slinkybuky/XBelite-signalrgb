@@ -4,6 +4,22 @@ The plugin controls the Xbox button on a wired Elite Series 2 (`045e:0b00`) on
 Linux. Patched `xpad` and `xbelite2` accept color reports directly from SignalRGB.
 The Windows preview uses a separate network plugin and native helper.
 
+## Linux release installer
+
+Download `XBelite-SignalRGB-Linux.run` from the release and run it with Bash.
+It unpacks itself and uses the same driver source options as `install-linux.sh`
+below. For example:
+
+```sh
+bash XBelite-SignalRGB-Linux.run --xpad-source /path/to/drivers/input/joystick/xpad.c
+```
+
+Keep the file if you want to use it to uninstall:
+
+```sh
+bash XBelite-SignalRGB-Linux.run --uninstall
+```
+
 ## Direct HID with patched xpad
 
 On a system using `xpad` as a module, install DKMS, the running kernel's headers, and its build tools,
