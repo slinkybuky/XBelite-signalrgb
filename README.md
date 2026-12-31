@@ -105,4 +105,6 @@ without a running helper.
 **Build installers** and **Release installers** both offer Linux and Windows
 checkboxes, enabled by default. The release workflow attaches the selected
 installer packages to a version tag. It runs for pushed `v*` tags or can be
-started manually for an existing tag.
+started manually with a version like `v1.0`. If the tag already exists, the
+workflow builds that tagged commit. Otherwise, it builds the selected branch's
+commit and creates the tag after the selected builds pass.

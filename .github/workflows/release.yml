@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing version tag to release
+        description: Version tag to release (created if it does not exist)
         type: string
         required: true
       linux:
@@ -22,21 +22,39 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  resolve:
     if: ${{ toJSON(inputs.linux) != 'false' || toJSON(inputs.windows) != 'false' }}
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.destination.outputs.tag }}
+      commit: ${{ steps.destination.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Resolve the release commit
+        id: destination
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          commit=$(bash .github/scripts/release-ref.sh resolve "$RELEASE_TAG")
+          printf 'tag=%s\ncommit=%s\n' "$RELEASE_TAG" "$commit" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: resolve
     uses: ./.github/workflows/build.yml
     with:
       linux: ${{ toJSON(inputs.linux) != 'false' }}
       windows: ${{ toJSON(inputs.windows) != 'false' }}
-      ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+      ref: ${{ needs.resolve.outputs.commit }}
 
   release:
-    needs: build
+    needs: [resolve, build]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v7
         with:
           path: release-assets
           merge-multiple: true
@@ -45,13 +63,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.tag }}
+          RELEASE_COMMIT: ${{ needs.resolve.outputs.commit }}
         run: |
-          git check-ref-format "refs/tags/$RELEASE_TAG"
           shopt -s nullglob
           assets=(release-assets/*.tar.gz release-assets/*.exe)
           if (( ${#assets[@]} == 0 )); then
             echo "No installer assets were produced." >&2
             exit 1
           fi
+          bash .github/scripts/release-ref.sh publish "$RELEASE_TAG" "$RELEASE_COMMIT"
           gh release create --verify-tag --generate-notes --title "$RELEASE_TAG" -- "$RELEASE_TAG" "${assets[@]}"

@@ -33,7 +33,7 @@ jobs:
     if: ${{ toJSON(inputs.linux) != 'false' }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.ref }}
       - name: Build and package
@@ -50,7 +50,7 @@ jobs:
             'XBOX Elite Wireless Controller Series 2.js' "$package/"
           cp -r linux "$package/"
           tar -czf "$package.tar.gz" "$package"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: xbelite-signalrgb-linux-x86_64
           path: xbelite-signalrgb-linux-x86_64.tar.gz
@@ -59,7 +59,7 @@ jobs:
     if: ${{ toJSON(inputs.windows) != 'false' }}
     runs-on: windows-2025
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.ref }}
       - uses: ilammy/msvc-dev-cmd@v1
@@ -88,7 +88,7 @@ jobs:
           if ($install.ExitCode -ne 0) { throw "Inno Setup installation failed: $($install.ExitCode)" }
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" windows\setup.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: XBelite-SignalRGB-Windows-Preview-x64
           path: windows/dist/XBelite-SignalRGB-Windows-Preview-x64.exe
