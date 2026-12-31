@@ -1,0 +1,253 @@
+--- a/xpad.c
++++ b/xpad.c
+@@ -27,6 +27,8 @@
+  *  - Pekka Pöyry (quantus) - Xbox One controller reverse-engineering
+  */
+ 
++#include <linux/hid.h>
++#include <linux/jiffies.h>
+ #include <linux/bits.h>
+ #include <linux/kernel.h>
+ #include <linux/input.h>
+@@ -755,7 +757,7 @@
+ #define XPAD_OUT_CMD_IDX	0
+ #define XPAD_OUT_FF_IDX		1
+ #define XPAD_OUT_LED_IDX	(1 + IS_ENABLED(CONFIG_JOYSTICK_XPAD_FF))
+-#define XPAD_NUM_OUT_PACKETS	(1 + \
++#define XPAD_NUM_OUT_PACKETS	(2 + \
+ 				 IS_ENABLED(CONFIG_JOYSTICK_XPAD_FF) + \
+ 				 IS_ENABLED(CONFIG_JOYSTICK_XPAD_LEDS))
+ 
+@@ -781,6 +783,9 @@
+ 	spinlock_t odata_lock;
+ 
+ 	struct xpad_output_packet out_packets[XPAD_NUM_OUT_PACKETS];
++	bool rgb_unlocked;
++	unsigned long rgb_unlock_until;
++	struct hid_device *rgb_hid;
+ 	int last_out_packet;
+ 	int init_seq;
+ 
+@@ -1334,6 +1339,18 @@
+ 	}
+ 
+ 	if (packet) {
++		if (xpad->last_out_packet == XPAD_NUM_OUT_PACKETS - 1) {
++			if (!xpad->rgb_unlocked || time_after_eq(jiffies, xpad->rgb_unlock_until)) {
++				const u8 unlock[] = { 0x4d, 0x10, xpad->odata_serial++, 1, 3 };
++
++				memcpy(xpad->odata, unlock, sizeof(unlock));
++				xpad->irq_out->transfer_buffer_length = sizeof(unlock);
++				xpad->rgb_unlocked = true;
++				xpad->rgb_unlock_until = jiffies + HZ / 2;
++				return true;
++			}
++			packet->data[2] = xpad->odata_serial++;
++		}
+ 		memcpy(xpad->odata, packet->data, packet->len);
+ 		xpad->irq_out->transfer_buffer_length = packet->len;
+ 		packet->pending = false;
+@@ -1521,6 +1538,7 @@
+ 	 * sending any packets from the output ring.
+ 	 */
+ 	xpad->init_seq = 0;
++	xpad->rgb_unlocked = false;
+ 	return xpad_try_sending_next_out_packet(xpad);
+ }
+ 
+@@ -2061,6 +2079,112 @@
+ 	return error;
+ }
+ 
++static int xpad_queue_rgb(struct usb_xpad *xpad, bool restore, const u8 *rgb)
++{
++	struct xpad_output_packet *packet;
++	int error;
++
++	guard(spinlock_irqsave)(&xpad->odata_lock);
++	packet = &xpad->out_packets[XPAD_NUM_OUT_PACKETS - 1];
++	packet->data[0] = 0x0e;
++	packet->data[1] = 0;
++	packet->data[3] = 5;
++	packet->data[4] = restore;
++	packet->data[5] = 0;
++	memcpy(packet->data + 6, rgb, 3);
++	packet->len = 9;
++	packet->pending = true;
++
++	error = xpad_try_sending_next_out_packet(xpad);
++	if (error)
++		xpad->rgb_unlocked = false;
++	return error;
++}
++
++#if IS_REACHABLE(CONFIG_HID) && IS_ENABLED(CONFIG_HIDRAW)
++static int xpad_rgb_hid_parse(struct hid_device *hid)
++{
++	static const u8 descriptor[] = {
++		0x06, 0x00, 0xff, /* Vendor-defined usage page */
++		0x09, 0x01,       /* Usage */
++		0xa1, 0x01,       /* Application collection */
++		0x85, 0x01,       /* Report ID */
++		0x15, 0x00, 0x26, 0xff, 0x00,
++		0x75, 0x08, 0x95, 0x04,
++		0x09, 0x01, 0xb1, 0x02, /* Feature: mode, red, green, blue */
++		0xc0,
++	};
++
++	return hid_parse_report(hid, descriptor, sizeof(descriptor));
++}
++
++static int xpad_rgb_hid_request(struct hid_device *hid, unsigned char report,
++			       u8 *buf, size_t len, unsigned char type, int request)
++{
++	struct usb_xpad *xpad = hid_get_drvdata(hid);
++	int error;
++
++	if (type != HID_FEATURE_REPORT || request != HID_REQ_SET_REPORT)
++		return -EOPNOTSUPP;
++	if (report != 1 || len != 5 || buf[0] != 1 || buf[1] > 1)
++		return -EINVAL;
++
++	error = xpad_queue_rgb(xpad, buf[1], buf + 2);
++	return error ? error : len;
++}
++
++static int xpad_rgb_hid_start(struct hid_device *hid) { return 0; }
++static void xpad_rgb_hid_stop(struct hid_device *hid) {}
++
++static const struct hid_ll_driver xpad_rgb_hid_driver = {
++	.start = xpad_rgb_hid_start,
++	.stop = xpad_rgb_hid_stop,
++	.open = xpad_rgb_hid_start,
++	.close = xpad_rgb_hid_stop,
++	.parse = xpad_rgb_hid_parse,
++	.raw_request = xpad_rgb_hid_request,
++};
++
++static void xpad_add_rgb_hid(struct usb_xpad *xpad)
++{
++	struct hid_device *hid;
++	int error;
++
++	if (le16_to_cpu(xpad->udev->descriptor.idVendor) != 0x045e ||
++	    le16_to_cpu(xpad->udev->descriptor.idProduct) != 0x0b00)
++		return;
++
++	hid = hid_allocate_device();
++	if (IS_ERR(hid))
++		return;
++
++	hid->dev.parent = &xpad->intf->dev;
++	hid->bus = BUS_USB;
++	hid->vendor = le16_to_cpu(xpad->udev->descriptor.idVendor);
++	hid->product = le16_to_cpu(xpad->udev->descriptor.idProduct);
++	hid->ll_driver = &xpad_rgb_hid_driver;
++	strscpy(hid->name, "Xbox Elite Series 2 RGB", sizeof(hid->name));
++	snprintf(hid->phys, sizeof(hid->phys), "%s/rgb", xpad->phys);
++	hid_set_drvdata(hid, xpad);
++	error = hid_add_device(hid);
++	if (error) {
++		hid_destroy_device(hid);
++		dev_warn(&xpad->intf->dev, "failed to add RGB HID device: %d\n", error);
++		return;
++	}
++	xpad->rgb_hid = hid;
++}
++
++static void xpad_remove_rgb_hid(struct usb_xpad *xpad)
++{
++	if (xpad->rgb_hid)
++		hid_destroy_device(xpad->rgb_hid);
++}
++#else
++static void xpad_add_rgb_hid(struct usb_xpad *xpad) {}
++static void xpad_remove_rgb_hid(struct usb_xpad *xpad) {}
++#endif
++
+ static int xpad_probe(struct usb_interface *intf, const struct usb_device_id *id)
+ {
+ 	struct usb_device *udev = interface_to_usbdev(intf);
+@@ -2230,6 +2354,7 @@
+ 		if (error)
+ 			goto err_deinit_output;
+ 	}
++	xpad_add_rgb_hid(xpad);
+ 	return 0;
+ 
+ err_deinit_output:
+@@ -2247,6 +2372,8 @@
+ {
+ 	struct usb_xpad *xpad = usb_get_intfdata(intf);
+ 
++	xpad_remove_rgb_hid(xpad);
++
+ 	if (xpad->xtype == XTYPE_XBOX360W)
+ 		xpad360w_stop_input(xpad);
+ 
+@@ -2328,6 +2455,57 @@
+ 	return 0;
+ }
+ 
++static bool xpad_has_elite_rgb(struct usb_interface *intf)
++{
++	struct usb_device *udev = interface_to_usbdev(intf);
++
++	return le16_to_cpu(udev->descriptor.idVendor) == 0x045e &&
++	       le16_to_cpu(udev->descriptor.idProduct) == 0x0b00;
++}
++
++static ssize_t elite_rgb_store(struct device *dev, struct device_attribute *attr,
++			       const char *buf, size_t count)
++{
++	struct usb_interface *intf = to_usb_interface(dev);
++	struct usb_xpad *xpad = usb_get_intfdata(intf);
++	unsigned int rgb = 0;
++	bool restore = sysfs_streq(buf, "restore");
++	u8 color[3];
++	int error;
++
++	if (!xpad || !xpad_has_elite_rgb(intf))
++		return -ENODEV;
++	if (!restore && (kstrtouint(buf, 16, &rgb) || rgb > 0xffffff))
++		return -EINVAL;
++
++	color[0] = rgb >> 16;
++	color[1] = rgb >> 8;
++	color[2] = rgb;
++	error = xpad_queue_rgb(xpad, restore, color);
++	return error ? error : count;
++}
++static DEVICE_ATTR_WO(elite_rgb);
++
++static umode_t xpad_rgb_visible(struct kobject *kobj, struct attribute *attr, int index)
++{
++	return xpad_has_elite_rgb(to_usb_interface(kobj_to_dev(kobj))) ? attr->mode : 0;
++}
++
++static struct attribute *xpad_rgb_attrs[] = {
++	&dev_attr_elite_rgb.attr,
++	NULL,
++};
++
++static const struct attribute_group xpad_rgb_group = {
++	.attrs = xpad_rgb_attrs,
++	.is_visible = xpad_rgb_visible,
++};
++
++static const struct attribute_group *xpad_rgb_groups[] = {
++	&xpad_rgb_group,
++	NULL,
++};
++
+ static struct usb_driver xpad_driver = {
+ 	.name		= "xpad",
+ 	.probe		= xpad_probe,
+@@ -2335,6 +2513,7 @@
+ 	.suspend	= xpad_suspend,
+ 	.resume		= xpad_resume,
+ 	.id_table	= xpad_table,
++	.dev_groups	= xpad_rgb_groups,
+ };
+ 
+ module_usb_driver(xpad_driver);

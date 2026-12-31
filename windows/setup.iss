@@ -1,0 +1,58 @@
+[Setup]
+AppId=XBeliteSignalRGBPreview
+AppName=XBelite SignalRGB (Windows Preview)
+AppVersion=0.1.0
+DefaultDirName={localappdata}\Programs\XBelite SignalRGB
+DisableProgramGroupPage=yes
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0
+OutputDir=dist
+OutputBaseFilename=XBelite-SignalRGB-Windows-Preview-x64
+Compression=lzma2
+SolidCompression=yes
+
+[Files]
+Source: "xbelite-bridge.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "network-plugin.js"; DestDir: "{code:PluginsFolder}"; DestName: "XBOX Elite Wireless Controller Series 2.js"; Flags: ignoreversion
+
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "XBeliteSignalRGB"; ValueData: """{app}\xbelite-bridge.exe"""; Flags: uninsdeletevalue
+
+[Run]
+Filename: "{app}\xbelite-bridge.exe"; Description: "Start the Xbox lighting bridge"; Flags: nowait postinstall skipifsilent
+
+[UninstallRun]
+Filename: "{app}\xbelite-bridge.exe"; Parameters: "--stop"; Flags: runhidden; RunOnceId: "StopXBeliteBridge"
+
+[Code]
+var
+  PluginPage: TInputDirWizardPage;
+
+procedure InitializeWizard;
+begin
+  PluginPage := CreateInputDirPage(wpSelectDir, 'SignalRGB plugins folder',
+    'Choose the custom plugins folder used by SignalRGB.',
+    'Setup will install the Xbox Elite Series 2 plugin in this folder.',
+    False, '');
+  PluginPage.Add('');
+  PluginPage.Values[0] := ExpandConstant('{userdocs}\WhirlwindFX\Plugins');
+end;
+
+function PluginsFolder(Param: String): String;
+begin
+  Result := PluginPage.Values[0];
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  BridgePath: String;
+  ExitCode: Integer;
+begin
+  Result := '';
+  BridgePath := ExpandConstant('{app}\xbelite-bridge.exe');
+  if FileExists(BridgePath) then
+    if not Exec(BridgePath, '--stop', '', SW_HIDE, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) then
+      Result := 'Setup could not stop the existing Xbox lighting bridge.';
+end;

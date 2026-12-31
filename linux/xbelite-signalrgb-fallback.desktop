@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Xbox lighting fallback notification
+Exec=/usr/local/libexec/xbelite-signalrgb-guard notify
+NoDisplay=true
+Terminal=false

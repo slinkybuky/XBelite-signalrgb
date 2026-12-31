@@ -1,0 +1,10 @@
+[Unit]
+Description=Validate the Xbox Elite SignalRGB driver or restore the stock driver
+After=systemd-udevd.service systemd-modules-load.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/xbelite-signalrgb-guard
+
+[Install]
+WantedBy=multi-user.target

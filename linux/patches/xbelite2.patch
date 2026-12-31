@@ -1,0 +1,517 @@
+--- a/xbelite2.c
++++ b/xbelite2.c
+@@ -8,6 +8,10 @@
+ #include <linux/miscdevice.h>
+ #include <linux/poll.h>
+ #include <linux/input.h>
++#include <linux/idr.h>
++#include <linux/jiffies.h>
++#include <linux/kref.h>
++#include <linux/mutex.h>
+ 
+ #define VENDOR_MS    0x045E
+ #define PID_USB      0x0B00
+@@ -21,11 +25,22 @@
+ 
+ // ---- USB GIP state ----
+ struct xbelite2_usb {
++	struct kref refs;
++	int index;
++	char misc_name[32];
++	bool misc_registered;
++	struct mutex tx_lock;
++	struct hid_device *rgb_hid;
++	u8 rgb_sequence;
++	bool rgb_unlocked;
++	unsigned long rgb_unlock_until;
+ 	struct usb_device *udev;
+ 	struct urb *irq_in;
+ 	unsigned char *in_buf;
+ 	dma_addr_t in_dma;
+ 	int in_size;
++	u8 out_endpoint;
++	u8 out_interval;
+ 	bool running;
+ 	bool init_sent;
+ 	unsigned char ring[RING_SIZE];
+@@ -45,7 +60,7 @@
+ 	spinlock_t out_lock;
+ };
+ 
+-static struct xbelite2_usb *g_usb;
++static DEFINE_IDA(usb_indexes);
+ 
+ // ---- sysfs: hw_profile (read-only, USB) ----
+ static ssize_t usb_hw_profile_show(struct device *dev,
+@@ -467,16 +482,41 @@
+ 	wake_up_interruptible(&d->ring_wait);
+ }
+ 
++static void usb_free_state(struct kref *refs)
++{
++	struct xbelite2_usb *d = container_of(refs, struct xbelite2_usb, refs);
++
++	usb_put_dev(d->udev);
++	kfree(d);
++}
++
++static int usb_misc_open(struct inode *inode, struct file *f)
++{
++	struct xbelite2_usb *d = container_of(f->private_data, struct xbelite2_usb, miscdev);
++
++	kref_get(&d->refs);
++	f->private_data = d;
++	return 0;
++}
++
++static int usb_misc_release(struct inode *inode, struct file *f)
++{
++	struct xbelite2_usb *d = f->private_data;
++
++	kref_put(&d->refs, usb_free_state);
++	return 0;
++}
++
+ static ssize_t misc_read(struct file *f, char __user *buf, size_t cnt, loff_t *p)
+ {
+-	struct xbelite2_usb *d = g_usb;
++	struct xbelite2_usb *d = f->private_data;
+ 	unsigned long flags;
+ 	ssize_t copied = 0;
+-	if (!d) return -ENODEV;
++	if (!READ_ONCE(d->running)) return -ENODEV;
+ 	if (d->ring_head == d->ring_tail) {
+ 		if (f->f_flags & O_NONBLOCK) return -EAGAIN;
+ 		if (wait_event_interruptible(d->ring_wait,
+-		    d->ring_head != d->ring_tail || !d->running))
++		    d->ring_head != d->ring_tail || !READ_ONCE(d->running)))
+ 			return -ERESTARTSYS;
+ 	}
+ 	spin_lock_irqsave(&d->ring_lock, flags);
+@@ -497,62 +537,173 @@
+ 	complete((struct completion *)urb->context);
+ }
+ 
+-static ssize_t misc_write(struct file *f, const char __user *buf,
+-			  size_t cnt, loff_t *p)
++/* Caller holds tx_lock. The USB transfer owns its buffer until completion. */
++static int usb_send_packet(struct xbelite2_usb *d, const u8 *packet, size_t len)
+ {
+-	struct xbelite2_usb *d = g_usb;
+-	struct urb *urb;
+-	unsigned char *kbuf;
+ 	DECLARE_COMPLETION_ONSTACK(done);
++	struct urb *urb;
++	u8 *data;
+ 	int ret;
+ 
+-	if (!d || !d->udev) return -ENODEV;
+-	if (cnt > 64 || cnt == 0) return -EINVAL;
+-
+-	kbuf = kmalloc(cnt, GFP_KERNEL);
+-	if (!kbuf) return -ENOMEM;
+-	if (copy_from_user(kbuf, buf, cnt)) { kfree(kbuf); return -EFAULT; }
++	if (!READ_ONCE(d->running))
++		return -ENODEV;
+ 
++	data = kmemdup(packet, len, GFP_KERNEL);
++	if (!data)
++		return -ENOMEM;
+ 	urb = usb_alloc_urb(0, GFP_KERNEL);
+-	if (!urb) { kfree(kbuf); return -ENOMEM; }
+-
+-	usb_fill_int_urb(urb, d->udev,
+-			 usb_sndintpipe(d->udev, 0x02),
+-			 kbuf, cnt, misc_write_cb, &done, 4);
+-
+-	ret = usb_submit_urb(urb, GFP_KERNEL);
+-	if (ret) {
+-		usb_free_urb(urb);
+-		kfree(kbuf);
+-		return -EIO;
++	if (!urb) {
++		kfree(data);
++		return -ENOMEM;
+ 	}
+ 
+-	if (!wait_for_completion_timeout(&done, msecs_to_jiffies(2000))) {
+-		usb_kill_urb(urb);
+-		usb_free_urb(urb);
+-		kfree(kbuf);
+-		return -ETIMEDOUT;
++	usb_fill_int_urb(urb, d->udev, usb_sndintpipe(d->udev, d->out_endpoint),
++			 data, len, misc_write_cb, &done, d->out_interval);
++	ret = usb_submit_urb(urb, GFP_KERNEL);
++	if (!ret) {
++		if (!wait_for_completion_timeout(&done, msecs_to_jiffies(500))) {
++			usb_kill_urb(urb);
++			ret = -ETIMEDOUT;
++		} else {
++			ret = urb->status;
++			if (!ret && urb->actual_length != len)
++				ret = -EIO;
++		}
+ 	}
+ 
+-	ret = urb->status;
+ 	usb_free_urb(urb);
+-	kfree(kbuf);
++	kfree(data);
++	return ret;
++}
++
++static ssize_t misc_write(struct file *f, const char __user *buf,
++			  size_t cnt, loff_t *p)
++{
++	struct xbelite2_usb *d = f->private_data;
++	u8 packet[64];
++	int ret;
++
++	if (!cnt || cnt > sizeof(packet))
++		return -EINVAL;
++	if (copy_from_user(packet, buf, cnt))
++		return -EFAULT;
++
++	mutex_lock(&d->tx_lock);
++	ret = usb_send_packet(d, packet, cnt);
++	mutex_unlock(&d->tx_lock);
+ 	return ret ? ret : cnt;
+ }
+ 
+ static __poll_t misc_poll(struct file *f, struct poll_table_struct *w)
+ {
+-	struct xbelite2_usb *d = g_usb;
+-	if (!d) return POLLERR;
++	struct xbelite2_usb *d = f->private_data;
+ 	poll_wait(f, &d->ring_wait, w);
++	if (!READ_ONCE(d->running)) return POLLHUP | POLLERR;
+ 	return (d->ring_head != d->ring_tail) ? (POLLIN | POLLRDNORM) : 0;
+ }
+ 
+ static const struct file_operations misc_fops = {
+-	.owner = THIS_MODULE, .read = misc_read,
++	.owner = THIS_MODULE, .open = usb_misc_open, .release = usb_misc_release,
++	.read = misc_read,
+ 	.write = misc_write, .poll = misc_poll,
+ };
+ 
++#if IS_ENABLED(CONFIG_HIDRAW)
++static int usb_rgb_parse(struct hid_device *hid)
++{
++	static const u8 descriptor[] = {
++		0x06, 0x00, 0xff, /* Vendor-defined usage page */
++		0x09, 0x01,       /* Usage */
++		0xa1, 0x01,       /* Application collection */
++		0x85, 0x01,       /* Report ID */
++		0x15, 0x00, 0x26, 0xff, 0x00,
++		0x75, 0x08, 0x95, 0x04,
++		0x09, 0x01, 0xb1, 0x02, /* Feature: mode, red, green, blue */
++		0xc0,
++	};
++
++	return hid_parse_report(hid, descriptor, sizeof(descriptor));
++}
++
++static int usb_rgb_request(struct hid_device *hid, unsigned char report,
++			   u8 *buf, size_t len, unsigned char type, int request)
++{
++	struct xbelite2_usb *d = hid_get_drvdata(hid);
++	static const u8 unlock[] = { 0x4d, 0x10, 1, 1, 3 };
++	u8 packet[] = { 0x0e, 0, 0, 5, 0, 0, 0, 0, 0 };
++	int ret = 0;
++
++	if (type != HID_FEATURE_REPORT || request != HID_REQ_SET_REPORT)
++		return -EOPNOTSUPP;
++	if (report != 1 || len != 5 || buf[0] != 1 || buf[1] > 1)
++		return -EINVAL;
++
++	mutex_lock(&d->tx_lock);
++	if (!d->rgb_unlocked || time_after_eq(jiffies, d->rgb_unlock_until)) {
++		ret = usb_send_packet(d, unlock, sizeof(unlock));
++		d->rgb_unlocked = !ret;
++		d->rgb_unlock_until = jiffies + HZ / 2;
++	}
++	if (!ret) {
++		packet[2] = d->rgb_sequence;
++		packet[4] = buf[1];
++		memcpy(packet + 6, buf + 2, 3);
++		ret = usb_send_packet(d, packet, sizeof(packet));
++		d->rgb_sequence = d->rgb_sequence % 255 + 1;
++		if (ret)
++			d->rgb_unlocked = false;
++	}
++	mutex_unlock(&d->tx_lock);
++	return ret ? ret : len;
++}
++
++static int usb_rgb_start(struct hid_device *hid) { return 0; }
++static void usb_rgb_stop(struct hid_device *hid) {}
++
++static const struct hid_ll_driver usb_rgb_driver = {
++	.start = usb_rgb_start,
++	.stop = usb_rgb_stop,
++	.open = usb_rgb_start,
++	.close = usb_rgb_stop,
++	.parse = usb_rgb_parse,
++	.raw_request = usb_rgb_request,
++};
++
++static void usb_add_rgb_hid(struct usb_interface *intf, struct xbelite2_usb *d)
++{
++	struct hid_device *hid;
++	int ret;
++
++	if (le16_to_cpu(d->udev->descriptor.idVendor) != VENDOR_MS ||
++	    le16_to_cpu(d->udev->descriptor.idProduct) != PID_USB)
++		return;
++
++	hid = hid_allocate_device();
++	if (IS_ERR(hid)) {
++		dev_warn(&intf->dev, "failed to allocate RGB HID device: %ld\n", PTR_ERR(hid));
++		return;
++	}
++
++	hid->dev.parent = &intf->dev;
++	hid->bus = BUS_USB;
++	hid->vendor = VENDOR_MS;
++	hid->product = PID_USB;
++	hid->ll_driver = &usb_rgb_driver;
++	strscpy(hid->name, "Xbox Elite Series 2 RGB", sizeof(hid->name));
++	snprintf(hid->phys, sizeof(hid->phys), "%s/rgb", dev_name(&intf->dev));
++	hid_set_drvdata(hid, d);
++	ret = hid_add_device(hid);
++	if (ret) {
++		hid_destroy_device(hid);
++		dev_warn(&intf->dev, "failed to register RGB HID device: %d\n", ret);
++		return;
++	}
++	d->rgb_hid = hid;
++}
++#else
++static void usb_add_rgb_hid(struct usb_interface *intf, struct xbelite2_usb *d) {}
++#endif
++
+ // ---- USB GIP init work (runs in process context, safe to sleep) ----
+ // Init sequence matches Linux kernel xpad.c for Elite 2 (0x045e:0x0b00)
+ static void usb_init_work(struct work_struct *work)
+@@ -570,17 +721,22 @@
+ 	static const u8 auth_done[] = {0x06, 0x20, 0x00, 0x02, 0x01, 0x00};
+ 	int a;
+ 
+-	if (!d->running) return;
+-	usb_interrupt_msg(d->udev, usb_sndintpipe(d->udev, 0x02),
++	mutex_lock(&d->tx_lock);
++	if (!READ_ONCE(d->running))
++		goto out;
++	d->rgb_unlocked = false;
++	usb_interrupt_msg(d->udev, usb_sndintpipe(d->udev, d->out_endpoint),
+ 			  (void *)pwr, sizeof(pwr), &a, 1000);
+-	usb_interrupt_msg(d->udev, usb_sndintpipe(d->udev, 0x02),
++	usb_interrupt_msg(d->udev, usb_sndintpipe(d->udev, d->out_endpoint),
+ 			  (void *)s_init, sizeof(s_init), &a, 1000);
+-	usb_interrupt_msg(d->udev, usb_sndintpipe(d->udev, 0x02),
++	usb_interrupt_msg(d->udev, usb_sndintpipe(d->udev, d->out_endpoint),
+ 			  (void *)ext_init, sizeof(ext_init), &a, 1000);
+-	usb_interrupt_msg(d->udev, usb_sndintpipe(d->udev, 0x02),
++	usb_interrupt_msg(d->udev, usb_sndintpipe(d->udev, d->out_endpoint),
+ 			  (void *)led_on, sizeof(led_on), &a, 1000);
+-	usb_interrupt_msg(d->udev, usb_sndintpipe(d->udev, 0x02),
++	usb_interrupt_msg(d->udev, usb_sndintpipe(d->udev, d->out_endpoint),
+ 			  (void *)auth_done, sizeof(auth_done), &a, 1000);
++out:
++	mutex_unlock(&d->tx_lock);
+ }
+ 
+ // ---- USB GIP IRQ ----
+@@ -589,7 +745,7 @@
+ 	struct xbelite2_usb *d = urb->context;
+ 	unsigned char *data = d->in_buf;
+ 	int len = urb->actual_length;
+-	struct input_dev *input = d->input;
++	struct input_dev *input = READ_ONCE(d->input);
+ 
+ 	if (urb->status) goto resubmit;
+ 
+@@ -719,7 +875,7 @@
+ 		}
+ 	}
+ resubmit:
+-	if (d->running)
++	if (READ_ONCE(d->running))
+ 		usb_submit_urb(d->irq_in, GFP_ATOMIC);
+ }
+ 
+@@ -727,28 +883,31 @@
+ static int usb_probe(struct usb_interface *intf, const struct usb_device_id *id)
+ {
+ 	struct usb_device *udev = interface_to_usbdev(intf);
+-	struct usb_endpoint_descriptor *ep = NULL;
++	struct usb_endpoint_descriptor *ep = NULL, *out_ep = NULL;
+ 	struct xbelite2_usb *d;
+ 	int i, ret;
+ 
+ 	if (intf->cur_altsetting->desc.bInterfaceNumber != 0)
+ 		return -ENODEV;
+ 	
+-	// Prevent duplicate probe - only allow one USB device at a time
+-	if (g_usb) {
+-		dev_warn(&intf->dev, "USB device already active, rejecting duplicate probe\n");
+-		return -EBUSY;
+-	}
+ 	for (i = 0; i < intf->cur_altsetting->desc.bNumEndpoints; i++) {
+ 		struct usb_endpoint_descriptor *e =
+ 			&intf->cur_altsetting->endpoint[i].desc;
+-		if (usb_endpoint_is_int_in(e)) { ep = e; break; }
++		if (usb_endpoint_is_int_in(e) && !ep)
++			ep = e;
++		if (usb_endpoint_is_int_out(e) && !out_ep)
++			out_ep = e;
+ 	}
+-	if (!ep) return -ENODEV;
++	if (!ep || !out_ep) return -ENODEV;
+ 
+ 	d = kzalloc(sizeof(*d), GFP_KERNEL);
+ 	if (!d) return -ENOMEM;
++	kref_init(&d->refs);
++	mutex_init(&d->tx_lock);
+ 	d->udev = usb_get_dev(udev);
++	d->rgb_sequence = 2;
++	d->out_endpoint = out_ep->bEndpointAddress;
++	d->out_interval = out_ep->bInterval;
+ 	d->in_size = le16_to_cpu(ep->wMaxPacketSize);
+ 	spin_lock_init(&d->ring_lock);
+ 	init_waitqueue_head(&d->ring_wait);
+@@ -771,23 +930,13 @@
+ 	
+ 	spin_lock_init(&d->out_lock);
+ 	usb_fill_int_urb(d->irq_out, udev,
+-		usb_sndintpipe(udev, 0x02),
+-		d->out_buf, 64, xbelite2_ff_irq_out, d, 4);
++		usb_sndintpipe(udev, d->out_endpoint),
++		d->out_buf, 64, xbelite2_ff_irq_out, d, d->out_interval);
+ 	d->irq_out->transfer_dma = d->out_dma;
+ 	d->irq_out->transfer_flags |= URB_NO_TRANSFER_DMA_MAP;
+ 
+-	d->miscdev.minor = MISC_DYNAMIC_MINOR;
+-	d->miscdev.name = "xbelite2";
+-	d->miscdev.fops = &misc_fops;
+-	d->miscdev.mode = 0600;
+-	ret = misc_register(&d->miscdev);
+-	if (ret) goto err3;
+-
+ 	INIT_WORK(&d->init_work, usb_init_work);
+-	d->running = true;
+-	d->hw_profile = 0;
+-	d->profile_synced = false;
+-	g_usb = d;
++	WRITE_ONCE(d->running, true);
+ 	ret = usb_submit_urb(d->irq_in, GFP_KERNEL);
+ 	if (ret) goto err4;
+ 
+@@ -795,7 +944,6 @@
+ 	d->input = xbelite2_setup_input(&intf->dev, BUS_USB, PID_USB);
+ 	if (!d->input) {
+ 		dev_err(&intf->dev, "Failed to create input device\n");
+-		usb_kill_urb(d->irq_in);
+ 		ret = -ENOMEM;
+ 		goto err4;
+ 	}
+@@ -807,15 +955,36 @@
+ 	if (device_create_file(&intf->dev, &dev_attr_hw_profile))
+ 		dev_warn(&intf->dev, "failed to create hw_profile sysfs attr\n");
+ 
++	d->index = ida_alloc(&usb_indexes, GFP_KERNEL);
++	if (d->index >= 0) {
++		if (d->index == 0)
++			strscpy(d->misc_name, "xbelite2", sizeof(d->misc_name));
++		else
++			snprintf(d->misc_name, sizeof(d->misc_name), "xbelite2-%d", d->index);
++		d->miscdev.minor = MISC_DYNAMIC_MINOR;
++		d->miscdev.name = d->misc_name;
++		d->miscdev.fops = &misc_fops;
++		d->miscdev.mode = 0600;
++		d->miscdev.parent = &intf->dev;
++		ret = misc_register(&d->miscdev);
++		d->misc_registered = !ret;
++		if (ret)
++			dev_warn(&intf->dev, "failed to register configuration device: %d\n", ret);
++	}
++
++	usb_add_rgb_hid(intf, d);
+ 	dev_info(&intf->dev, "Xbox Elite Series 2 connected (USB)\n");
+ 	return 0;
+ 
+-err4: misc_deregister(&d->miscdev);
+-err3: usb_free_urb(d->irq_out);
++err4:
++	WRITE_ONCE(d->running, false);
++	usb_kill_urb(d->irq_in);
++	cancel_work_sync(&d->init_work);
++	usb_free_urb(d->irq_out);
+ err2_6: usb_free_coherent(udev, 64, d->out_buf, d->out_dma);
+ err2_5: usb_free_urb(d->irq_in);
+ err2: usb_free_coherent(udev, d->in_size, d->in_buf, d->in_dma);
+-err1: usb_put_dev(udev); kfree(d); return ret;
++err1: kref_put(&d->refs, usb_free_state); return ret;
+ }
+ 
+ static void usb_disconnect(struct usb_interface *intf)
+@@ -827,31 +996,33 @@
+ 	if (!d) return;
+ 
+ 	device_remove_file(&intf->dev, &dev_attr_hw_profile);
+-
+-	if (d->input) {
+-		input_unregister_device(d->input);
+-		d->input = NULL;
+-	}
+-	
+-	if (d->running && d->udev) {
+-		usb_interrupt_msg(d->udev, usb_sndintpipe(d->udev, 0x02),
+-				  (void *)usb_to_bt, sizeof(usb_to_bt), &a, 1000);
+-	}
+-	
+-	d->running = false;
+-	g_usb = NULL;
++	WRITE_ONCE(d->running, false);
+ 	wake_up_interruptible(&d->ring_wait);
++	if (d->misc_registered)
++		misc_deregister(&d->miscdev);
++	if (d->index >= 0)
++		ida_free(&usb_indexes, d->index);
++#if IS_ENABLED(CONFIG_HIDRAW)
++	if (d->rgb_hid)
++		hid_destroy_device(d->rgb_hid);
++#endif
+ 	usb_kill_urb(d->irq_in);
+-	usb_kill_urb(d->irq_out);
+ 	cancel_work_sync(&d->init_work);
+-	misc_deregister(&d->miscdev);
++	if (d->input)
++		input_unregister_device(d->input);
++	usb_kill_urb(d->irq_out);
++
++	mutex_lock(&d->tx_lock);
++	usb_interrupt_msg(d->udev, usb_sndintpipe(d->udev, d->out_endpoint),
++			  (void *)usb_to_bt, sizeof(usb_to_bt), &a, 1000);
++	mutex_unlock(&d->tx_lock);
++
+ 	usb_free_urb(d->irq_in);
+ 	usb_free_urb(d->irq_out);
+ 	usb_free_coherent(d->udev, d->in_size, d->in_buf, d->in_dma);
+ 	usb_free_coherent(d->udev, 64, d->out_buf, d->out_dma);
+-	usb_put_dev(d->udev);
+ 	usb_set_intfdata(intf, NULL);
+-	kfree(d);
++	kref_put(&d->refs, usb_free_state);
+ 	pr_info("xbelite2: disconnected (USB)\n");
+ }
+ 
+@@ -881,6 +1052,7 @@
+ static void __exit xbelite2_exit(void)
+ {
+ 	usb_deregister(&usb_drv);
++	ida_destroy(&usb_indexes);
+ 	hid_unregister_driver(&bt_driver);
+ 	pr_info("xbelite2: unloaded\n");
+ }

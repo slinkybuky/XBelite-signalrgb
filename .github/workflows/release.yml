@@ -1,0 +1,57 @@
+name: Release installers
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to release
+        type: string
+        required: true
+      linux:
+        description: Include the Linux installer
+        type: boolean
+        default: true
+      windows:
+        description: Include the Windows preview installer
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: ${{ toJSON(inputs.linux) != 'false' || toJSON(inputs.windows) != 'false' }}
+    uses: ./.github/workflows/build.yml
+    with:
+      linux: ${{ toJSON(inputs.linux) != 'false' }}
+      windows: ${{ toJSON(inputs.windows) != 'false' }}
+      ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Publish release with the selected installers
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          git check-ref-format "refs/tags/$RELEASE_TAG"
+          shopt -s nullglob
+          assets=(release-assets/*.tar.gz release-assets/*.exe)
+          if (( ${#assets[@]} == 0 )); then
+            echo "No installer assets were produced." >&2
+            exit 1
+          fi
+          gh release create --verify-tag --generate-notes --title "$RELEASE_TAG" -- "$RELEASE_TAG" "${assets[@]}"

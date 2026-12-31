@@ -1,0 +1,95 @@
+name: Build installers
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      linux:
+        description: Build the Linux installer
+        type: boolean
+        default: true
+      windows:
+        description: Build the Windows preview installer
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      linux:
+        type: boolean
+        default: true
+      windows:
+        type: boolean
+        default: true
+      ref:
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    if: ${{ toJSON(inputs.linux) != 'false' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Build and package
+        shell: bash
+        run: |
+          bash -n install-linux.sh
+          bash -n uninstall-linux.sh
+          for script in linux/*.sh; do bash -n "$script"; done
+          node --input-type=module --check < 'XBOX Elite Wireless Controller Series 2.js'
+
+          package=xbelite-signalrgb-linux-x86_64
+          mkdir "$package"
+          cp install-linux.sh uninstall-linux.sh README.md \
+            'XBOX Elite Wireless Controller Series 2.js' "$package/"
+          cp -r linux "$package/"
+          tar -czf "$package.tar.gz" "$package"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xbelite-signalrgb-linux-x86_64
+          path: xbelite-signalrgb-linux-x86_64.tar.gz
+          if-no-files-found: error
+  windows:
+    if: ${{ toJSON(inputs.windows) != 'false' }}
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Check Windows plugin syntax
+        shell: pwsh
+        run: Get-Content -Raw 'windows/network-plugin.js' | node --input-type=module --check
+      - name: Build bridge and verify GIP packets
+        shell: cmd
+        run: |
+          cl /nologo /std:c11 /W4 /WX windows\test-gip-packet.c /Fe:windows\test-gip-packet.exe
+          if errorlevel 1 exit /b 1
+          windows\test-gip-packet.exe
+          if errorlevel 1 exit /b 1
+          cl /nologo /std:c11 /O2 /W4 /WX /MT windows\bridge.c /Fe:windows\xbelite-bridge.exe /link /SUBSYSTEM:WINDOWS ws2_32.lib setupapi.lib
+      - name: Build per-user installer
+        shell: pwsh
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $setup
+          if ((Get-FileHash $setup).Hash -ne 'A549929319F9120716677C685535CA4671E4B937B5FDC87E2585F32D8EB30E8C') {
+            throw 'Inno Setup installer checksum mismatch.'
+          }
+          $install = Start-Process $setup '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Inno Setup installation failed: $($install.ExitCode)" }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" windows\setup.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: XBelite-SignalRGB-Windows-Preview-x64
+          path: windows/dist/XBelite-SignalRGB-Windows-Preview-x64.exe
+          if-no-files-found: error

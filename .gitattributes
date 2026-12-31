@@ -1,0 +1,2 @@
+# Patch context requires literal indentation and space-only lines.
+linux/patches/*.patch -whitespace

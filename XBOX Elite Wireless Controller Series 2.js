@@ -1,4 +1,11 @@
-const LED_ENDPOINT = 0x02;
+// HID feature report exposed by the patched Linux drivers: ID, mode, R, G, B.
+const RGB_REPORT_ID = 1;
+const PREVIEW_COLOR = 0;
+const RESTORE_PROFILE_COLOR = 1;
+const COLOR_REFRESH_MS = 500;
+
+let lastColor;
+let refreshAt;
 
 export function Name() {
     return "XBOX Elite Wireless Controller Series 2";
@@ -16,12 +23,12 @@ export function ProductId() {
     return 0x0b00;
 }
 
-export function ImageUrl() {
-    return "https://raw.githubusercontent.com/slinkybuky/XBelite-signalrgb/main/XBOX_Elite_Wireless_Controller_Series_2.png";
+export function Type() {
+    return "hid";
 }
 
-export function Type() {
-    return "rawusb";
+export function ImageUrl() {
+    return "https://raw.githubusercontent.com/slinkybuky/XBelite-signalrgb/main/XBOX_Elite_Wireless_Controller_Series_2.png";
 }
 
 export function Size() {
@@ -37,35 +44,28 @@ export function LedPositions() {
 }
 
 export function Validate(endpoint) {
-    return endpoint.interface === 0;
-}
-
-function SendPacket(packet) {
-    device.bulk_transfer(
-        LED_ENDPOINT,
-        packet,
-        packet.length,
-        100
-    );
+    return endpoint.usage_page === 0xff00 && endpoint.usage === 1;
 }
 
 export function Initialize() {
-    SendPacket([0x4d, 0x10, 0x01, 0x01, 0x03]);
+    lastColor = undefined;
+    refreshAt = 0;
 }
 
 export function Render() {
-    const color = device.color(0, 0);
-
-    SendPacket([
-        0x0e, 0x00, 0x02, 0x05, 0x00, 0x00,
-        color[0], color[1], color[2]
-    ]);
+    const [red, green, blue] = device.color(0, 0);
+    const color = red * 65536 + green * 256 + blue;
+    // Profile changes can replace the preview even when the canvas stays static.
+    const now = Date.now();
+    if (color !== lastColor || now >= refreshAt) {
+        const report = [RGB_REPORT_ID, PREVIEW_COLOR, red, green, blue];
+        device.send_report(report, report.length);
+        lastColor = color;
+        refreshAt = now + COLOR_REFRESH_MS;
+    }
 }
 
 export function Shutdown() {
-    SendPacket([
-        0x0e, 0x00, 0x03, 0x05,
-        0x01, 0x00,
-        0x00, 0x00, 0x00
-    ]);
+    const report = [RGB_REPORT_ID, RESTORE_PROFILE_COLOR, 0, 0, 0];
+    device.send_report(report, report.length);
 }
