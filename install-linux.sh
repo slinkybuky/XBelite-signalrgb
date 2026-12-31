@@ -6,6 +6,9 @@ if (( EUID == 0 )); then
     exit 1
 fi
 
+elevate=sudo
+if [[ ${XBELITE_GUI:-} == 1 ]]; then elevate=pkexec; fi
+
 case ${1:-} in
     --xpad-source|--xbelite2-source)
         driver=${1#--}
@@ -32,7 +35,7 @@ if [[ ! -w "$plugin_dir" ]]; then
     exit 1
 fi
 
-sudo bash "$source_dir/linux/manage-driver.sh" install "$driver" "$driver_source" "$EUID"
+"$elevate" bash "$source_dir/linux/manage-driver.sh" install "$driver" "$driver_source" "$EUID"
 
 # Clean up installations made by previous releases of the Linux bridge.
 if [[ -f "$legacy_unit" ]]; then

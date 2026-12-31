@@ -67,7 +67,9 @@ jobs:
           RELEASE_COMMIT: ${{ needs.resolve.outputs.commit }}
         run: |
           shopt -s nullglob
-          assets=(release-assets/*.run release-assets/*.exe)
+          assets=(release-assets/*.exe)
+          linux_installer=release-assets/XBelite-SignalRGB-Linux-x86_64
+          if [[ -f "$linux_installer" ]]; then assets+=("$linux_installer"); fi
           if (( ${#assets[@]} == 0 )); then
             echo "No installer assets were produced." >&2
             exit 1

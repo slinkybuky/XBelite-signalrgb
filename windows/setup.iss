@@ -9,7 +9,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 OutputDir=dist
-OutputBaseFilename=XBelite-SignalRGB-Windows-Preview-x64
+OutputBaseFilename=setup-payload
 Compression=lzma2
 SolidCompression=yes
 
@@ -20,8 +20,11 @@ Source: "network-plugin.js"; DestDir: "{code:PluginsFolder}"; DestName: "XBOX El
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "XBeliteSignalRGB"; ValueData: """{app}\xbelite-bridge.exe"""; Flags: uninsdeletevalue
 
+[Icons]
+Name: "{userprograms}\Uninstall XBelite SignalRGB"; Filename: "{uninstallexe}"
+
 [Run]
-Filename: "{app}\xbelite-bridge.exe"; Description: "Start the Xbox lighting bridge"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\xbelite-bridge.exe"; Flags: nowait
 
 [UninstallRun]
 Filename: "{app}\xbelite-bridge.exe"; Parameters: "--stop"; Flags: runhidden; RunOnceId: "StopXBeliteBridge"
@@ -55,4 +58,11 @@ begin
   if FileExists(BridgePath) then
     if not Exec(BridgePath, '--stop', '', SW_HIDE, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) then
       Result := 'Setup could not stop the existing Xbox lighting bridge.';
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if (CurUninstallStep = usPostUninstall) and not UninstallSilent then
+    MsgBox('Uninstallation complete. Restart SignalRGB to unload the plugin.',
+      mbInformation, MB_OK);
 end;

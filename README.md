@@ -4,21 +4,22 @@ The plugin controls the Xbox button on a wired Elite Series 2 (`045e:0b00`) on
 Linux. Patched `xpad` and `xbelite2` accept color reports directly from SignalRGB.
 The Windows preview uses a separate network plugin and native helper.
 
-## Linux release installer
+## Linux GUI installer
 
-Download `XBelite-SignalRGB-Linux.run` from the release and run it with Bash.
-It unpacks itself and uses the same driver source options as `install-linux.sh`
-below. For example:
+Download `XBelite-SignalRGB-Linux-x86_64` from the release. If your browser
+removed the executable permission, enable **Allow executing file as program**
+in its file properties, or run `chmod +x XBelite-SignalRGB-Linux-x86_64`.
 
-```sh
-bash XBelite-SignalRGB-Linux.run --xpad-source /path/to/drivers/input/joystick/xpad.c
-```
+Open the installer in your desktop session, choose the driver, and click
+**Install**. The GUI includes the supported driver source snapshots, so there is
+no source file to locate. It uses the system's administrator prompt to install
+the driver and tells you when to restart SignalRGB. The system needs GTK 3, a
+Polkit authentication agent, DKMS, the running kernel's headers, and the kernel
+build toolchain. The command-line options below are available for source installs.
 
-Keep the file if you want to use it to uninstall:
-
-```sh
-bash XBelite-SignalRGB-Linux.run --uninstall
-```
+To remove it, open **Uninstall XBelite SignalRGB** from your desktop's
+application menu, or open the downloaded installer with `--uninstall`.
+The uninstaller tells you when to restart SignalRGB.
 
 ## Direct HID with patched xpad
 
@@ -80,8 +81,7 @@ to `WhirlwindFX/Plugins` inside your XDG Documents directory, normally
 final installer argument to override it.
 
 On Windows the installer defaults to `WhirlwindFX\Plugins` inside your Windows
-Documents folder. Choose a different folder on the setup page if SignalRGB
-uses a custom location.
+Documents folder. The `/advanced` setup lets you change it.
 
 ## Uninstall on Linux
 
@@ -94,9 +94,14 @@ with an older installer, pass that folder as the first argument.
 
 ## Windows preview
 
-The Windows 10/11 x64 preview uses one wired Elite Series 2 and a native helper
-that starts at login. Windows Settings can uninstall the helper, startup entry,
-and plugin.
+Open `XBelite-SignalRGB-Windows-Preview-x64.exe` and confirm **OK** to install
+to the default Documents plugins folder. Setup tells you when to restart
+SignalRGB. For a custom plugins folder, start the installer with `/advanced`.
+
+The preview supports one wired Elite Series 2 and uses a native helper that
+starts at login. To remove the plugin, use **Uninstall XBelite SignalRGB** in
+the Start menu or uninstall it from **Settings → Apps**. The uninstaller tells
+you when to restart SignalRGB.
 
 The helper uses the stock Windows Xbox driver through `XboxGIP` and accepts
 colors on loopback. [xbledctl](https://github.com/Leclowndu93150/xbledctl)
